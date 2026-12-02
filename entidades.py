@@ -1,16 +1,7 @@
 # entidades.py
-# Elementos del videojuego Defensa Espacial 2D.
-#
-# SESIÓN 2:
-# - Nave con imagen PNG.
-# - Disparos del jugador.
-# - Meteoritos con imagen PNG.
-# - Naves enemigas normales y resistentes.
-# - Disparos enemigos.
-# - Explosiones animadas.
-#
-# Todas las entidades utilizan pygame.sprite.Sprite.
+# Elementos del videojuego Defensa Espacial 2D (3 modelos de naves + arena completa o dividida).
 
+import math
 from pathlib import Path
 import random
 import pygame
@@ -18,406 +9,657 @@ import pygame
 from config import (
     ANCHO,
     ALTO,
+    BLANCO,
     CELESTE,
+    AZUL,
     ROJO,
+    ROJO_OSCURO,
+    ROSA_LASER,
     AMARILLO,
+    NARANJA,
+    VERDE,
+    MORADO,
     VELOCIDAD_NAVE,
     VELOCIDAD_DISPARO,
     VELOCIDAD_DISPARO_ENEMIGO,
+    VELOCIDAD_MISIL,
+    VELOCIDAD_GIRO_MISIL,
+    VELOCIDAD_RECOMPENSA,
+    ANCHO_HAZ_LASER,
+    MEJORAS_NAVE,
+    MODELOS_NAVE,
+    VIDA_JEFE_BASE,
+    VELOCIDAD_JEFE_BASE,
+    JEFES_TIPOS,
 )
 
-# Ruta absoluta basada en la ubicación del proyecto.
-# Permite encontrar imágenes incluso si cambia
-# el directorio de ejecución.
 BASE = Path(__file__).resolve().parent
-
 RUTA_IMAGENES = BASE / "assets" / "imagenes"
 
 
 def cargar_imagen(nombre, tamano=None):
-    """Carga una imagen PNG y conserva su transparencia."""
-
     ruta = RUTA_IMAGENES / nombre
-
-    imagen = pygame.image.load(
-        str(ruta)
-    ).convert_alpha()
-
-    # Cambiar tamaño cuando sea necesario.
+    imagen = pygame.image.load(str(ruta)).convert_alpha()
     if tamano is not None:
-        imagen = pygame.transform.smoothscale(
-            imagen,
-            tamano
-        )
-
+        imagen = pygame.transform.smoothscale(imagen, tamano)
     return imagen
 
 
 class Nave(pygame.sprite.Sprite):
-    """Representa la nave del jugador."""
+    """Nave del jugador con modelo seleccionable (Interceptor, Viper X, Titán)."""
 
-    def __init__(self):
+    def __init__(self, jugador=1, multijugador=False, x_min=0, x_max=ANCHO, modelo_idx=0):
         super().__init__()
+        self.jugador = jugador
+        self.multijugador = multijugador
+        self.x_min = float(x_min)
+        self.x_max = float(x_max)
 
-        # Utilizar el recurso generado en el paso 5.
-        self.image = cargar_imagen(
-            "nave.png",
-            (64, 64)
-        )
+        datos_modelo = MODELOS_NAVE[modelo_idx % len(MODELOS_NAVE)]
+        self.modelo_id = datos_modelo["id"]
+        self.modelo_nombre = datos_modelo["nombre"]
+        self.base_vel_mult = datos_modelo["vel_mult"]
+        self.base_cad_mult = datos_modelo["cad_mult"]
 
+        self.nivel_mejora = 1
+        self.nombre_mejora = MEJORAS_NAVE[0]["nombre"]
+        self.velocidad_mult = self.base_vel_mult
+        self.intervalo_mult = self.base_cad_mult
+        self.canones = 1
+
+        prefijo = "nave" if jugador == 1 else "nave2"
+        self.sprites_niveles = {
+            1: cargar_imagen(f"{prefijo}_{self.modelo_id}_lvl1.png", MEJORAS_NAVE[0]["tamano"]),
+            2: cargar_imagen(f"{prefijo}_{self.modelo_id}_lvl2.png", MEJORAS_NAVE[1]["tamano"]),
+            3: cargar_imagen(f"{prefijo}_{self.modelo_id}_lvl3.png", MEJORAS_NAVE[2]["tamano"]),
+        }
+
+        self.image = self.sprites_niveles[1]
         self.rect = self.image.get_rect()
-
-        # Colocar la nave en su posición inicial.
         self.reiniciar_posicion()
 
     def reiniciar_posicion(self):
-        """Devuelve la nave a la parte inferior central."""
+        centro_arena = int((self.x_min + self.x_max) // 2)
+        if not self.multijugador or (self.x_max - self.x_min) < ANCHO:
+            x_inicio = centro_arena
+        else:
+            x_inicio = (ANCHO // 2 - 140) if self.jugador == 1 else (ANCHO // 2 + 140)
 
-        self.rect.midbottom = (
-            ANCHO // 2,
-            ALTO - 28
-        )
-
-        # Posición decimal para movimiento fluido.
+        self.rect.midbottom = (x_inicio, ALTO - 42)
         self.pos_x = float(self.rect.x)
+        self.pos_y = float(self.rect.y)
+
+    def aplicar_mejora(self, puntuacion):
+        mejora_objetivo = MEJORAS_NAVE[0]
+        for m in MEJORAS_NAVE:
+            if puntuacion >= m["puntos_requeridos"]:
+                mejora_objetivo = m
+
+        nuevo_nivel = mejora_objetivo["nivel"]
+        if nuevo_nivel != self.nivel_mejora:
+            centro_anterior = self.rect.center
+            self.nivel_mejora = nuevo_nivel
+            self.nombre_mejora = mejora_objetivo["nombre"]
+            self.velocidad_mult = mejora_objetivo["velocidad_mult"] * self.base_vel_mult
+            self.intervalo_mult = mejora_objetivo["intervalo_mult"] * self.base_cad_mult
+            self.canones = mejora_objetivo["canones"]
+
+            self.image = self.sprites_niveles[nuevo_nivel]
+            self.rect = self.image.get_rect(center=centro_anterior)
+            self.pos_x = max(self.x_min, min(float(self.rect.x), self.x_max - self.rect.width))
+            self.pos_y = max(120.0, min(float(self.rect.y), float(ALTO - 38 - self.rect.height)))
+            self.rect.x = round(self.pos_x)
+            self.rect.y = round(self.pos_y)
+            return True
+        return False
+
+    def obtener_puntos_disparo(self):
+        cx = self.rect.centerx
+        top = self.rect.top + 6
+        if self.canones == 1:
+            return [(cx, top)]
+        if self.canones == 2:
+            return [(cx - 18, top + 12), (cx + 18, top + 12)]
+        return [
+            (cx, top - 4),
+            (cx - 24, top + 14),
+            (cx + 24, top + 14),
+        ]
 
     def update(self, teclas, dt):
-        """Mueve la nave horizontalmente."""
+        dx = 0.0
+        dy = 0.0
 
-        direccion = 0
+        if not self.multijugador:
+            if teclas[pygame.K_a] or teclas[pygame.K_LEFT]:
+                dx -= 1.0
+            if teclas[pygame.K_d] or teclas[pygame.K_RIGHT]:
+                dx += 1.0
+            if teclas[pygame.K_w] or teclas[pygame.K_UP]:
+                dy -= 1.0
+            if teclas[pygame.K_s] or teclas[pygame.K_DOWN]:
+                dy += 1.0
+        elif self.jugador == 1:
+            if teclas[pygame.K_a]:
+                dx -= 1.0
+            if teclas[pygame.K_d]:
+                dx += 1.0
+            if teclas[pygame.K_w]:
+                dy -= 1.0
+            if teclas[pygame.K_s]:
+                dy += 1.0
+        else:
+            if teclas[pygame.K_LEFT]:
+                dx -= 1.0
+            if teclas[pygame.K_RIGHT]:
+                dx += 1.0
+            if teclas[pygame.K_UP]:
+                dy -= 1.0
+            if teclas[pygame.K_DOWN]:
+                dy += 1.0
 
-        # Movimiento hacia la izquierda.
-        if teclas[pygame.K_a] or teclas[pygame.K_LEFT]:
-            direccion -= 1
+        if dx != 0.0 and dy != 0.0:
+            factor = 0.70710678
+            dx *= factor
+            dy *= factor
 
-        # Movimiento hacia la derecha.
-        if teclas[pygame.K_d] or teclas[pygame.K_RIGHT]:
-            direccion += 1
+        velocidad_actual = VELOCIDAD_NAVE * self.velocidad_mult
+        self.pos_x += dx * velocidad_actual * dt
+        self.pos_y += dy * velocidad_actual * dt
 
-        # Multiplicar por dt evita que la velocidad
-        # dependa de los FPS de la computadora.
-        self.pos_x += (
-            direccion * VELOCIDAD_NAVE * dt
-        )
-
-        # Limitar el movimiento a la ventana.
-        self.pos_x = max(
-            0,
-            min(self.pos_x, ANCHO - self.rect.width)
-        )
+        self.pos_x = max(self.x_min, min(self.pos_x, self.x_max - self.rect.width))
+        self.pos_y = max(120.0, min(self.pos_y, float(ALTO - 38 - self.rect.height)))
 
         self.rect.x = round(self.pos_x)
+        self.rect.y = round(self.pos_y)
 
 
 class Disparo(pygame.sprite.Sprite):
-    """Proyectil que dispara el jugador."""
-
-    def __init__(self, x, y):
+    def __init__(self, x, y, angulo_desvio=0.0, jugador=1):
         super().__init__()
+        self.imagen_base = pygame.Surface((16, 38), pygame.SRCALPHA)
+        if jugador == 1:
+            halo, nucleo = AZUL, CELESTE
+        else:
+            halo, nucleo = (20, 175, 95), (110, 255, 170)
 
-        self.image = pygame.Surface(
-            (8, 22),
-            pygame.SRCALPHA
-        )
+        pygame.draw.ellipse(self.imagen_base, (*halo, 110), (0, 0, 16, 38))
+        pygame.draw.ellipse(self.imagen_base, nucleo, (3, 3, 10, 32))
+        pygame.draw.ellipse(self.imagen_base, BLANCO, (6, 7, 4, 24))
 
-        # Brillo exterior del disparo.
-        pygame.draw.rect(
-            self.image,
-            (20, 100, 240),
-            (0, 0, 8, 22),
-            border_radius=4
-        )
+        angulo = -math.pi / 2.0 + angulo_desvio
+        self.vx = math.cos(angulo) * VELOCIDAD_DISPARO
+        self.vy = math.sin(angulo) * VELOCIDAD_DISPARO
 
-        # Centro luminoso.
-        pygame.draw.rect(
-            self.image,
-            CELESTE,
-            (2, 1, 4, 20),
-            border_radius=2
-        )
-
-        self.rect = self.image.get_rect(
-            midbottom=(x, y)
-        )
-
+        grados = -math.degrees(angulo) - 90
+        self.image = pygame.transform.rotate(self.imagen_base, grados)
+        self.rect = self.image.get_rect(midbottom=(x, y))
+        self.pos_x = float(self.rect.x)
         self.pos_y = float(self.rect.y)
 
     def update(self, dt):
-        """Desplaza el disparo hacia arriba."""
-
-        self.pos_y -= VELOCIDAD_DISPARO * dt
-
+        self.pos_x += self.vx * dt
+        self.pos_y += self.vy * dt
+        self.rect.x = round(self.pos_x)
         self.rect.y = round(self.pos_y)
+        if self.rect.bottom < 0 or self.rect.right < 0 or self.rect.left > ANCHO:
+            self.kill()
 
-        # Eliminar al salir de la pantalla.
-        if self.rect.bottom < 0:
+
+class RayoLaser:
+    def __init__(self, x, y_inicio, duracion_ms, mejorado=False, jugador=1):
+        self.x = x
+        self.y_inicio = y_inicio
+        self.fin_tiempo = pygame.time.get_ticks() + duracion_ms
+        self.duracion_ms = duracion_ms
+        self.mejorado = mejorado
+        self.jugador = jugador
+        self.objetivos_golpeados = set()
+
+    def activo(self, tiempo_actual):
+        return tiempo_actual < self.fin_tiempo
+
+    def actualizar_origen(self, x, y_inicio):
+        self.x = x
+        self.y_inicio = y_inicio
+
+    def rect_colision(self):
+        ancho = int(ANCHO_HAZ_LASER * (1.35 if self.mejorado else 1.0))
+        alto_haz = max(10, self.y_inicio)
+        return pygame.Rect(self.x - ancho, 0, ancho * 2, alto_haz)
+
+    def _dibujar_rayo_zigzag(self, superficie, x_base, y_top, y_bot, amplitud, segmentos, color, grosor):
+        puntos = []
+        for i in range(segmentos + 1):
+            frac = i / segmentos
+            y = int(y_bot - frac * (y_bot - y_top))
+            if i == 0 or i == segmentos:
+                x = x_base
+            else:
+                x = x_base + random.randint(-amplitud, amplitud)
+            puntos.append((x, y))
+        if len(puntos) >= 2:
+            pygame.draw.lines(superficie, color, False, puntos, grosor)
+
+    def dibujar(self, pantalla, tiempo_actual):
+        if not self.activo(tiempo_actual):
+            return
+        restante = max(0.0, (self.fin_tiempo - tiempo_actual) / self.duracion_ms)
+        alto = max(10, self.y_inicio)
+        ancho_base = int(ANCHO_HAZ_LASER * (1.35 if self.mejorado else 1.0))
+        ancho_surf = ancho_base * 5
+        superficie_haz = pygame.Surface((ancho_surf, alto), pygame.SRCALPHA)
+        cx = ancho_surf // 2
+
+        if self.jugador == 2:
+            color_ext = (15, 135, 70)
+            color_med = VERDE
+            color_int = (200, 255, 220)
+        elif self.mejorado:
+            color_ext = AZUL
+            color_med = CELESTE
+            color_int = (200, 245, 255)
+        else:
+            color_ext = ROJO_OSCURO
+            color_med = ROJO
+            color_int = ROSA_LASER
+
+        grosor_halo = max(10, int(ancho_base * 1.4 * restante))
+        grosor_med = max(6, int(ancho_base * 0.85 * restante))
+        grosor_nucleo = max(3, int(ancho_base * 0.35 * restante))
+
+        pygame.draw.line(superficie_haz, (*color_ext, int(125 * restante)), (cx, alto), (cx, 0), grosor_halo)
+        pygame.draw.line(superficie_haz, (*color_med, int(235 * restante)), (cx, alto), (cx, 0), grosor_med)
+        pygame.draw.line(superficie_haz, (*color_int, int(245 * restante)), (cx, alto), (cx, 0), max(4, grosor_nucleo + 2))
+        pygame.draw.line(superficie_haz, (*BLANCO, int(255 * restante)), (cx, alto), (cx, 0), grosor_nucleo)
+
+        segmentos = max(12, alto // 28)
+        for lado in (-1, 1):
+            x_rayo = cx + lado * max(12, int(ancho_base * 0.65))
+            self._dibujar_rayo_zigzag(
+                superficie_haz, x_rayo, 0, alto,
+                amplitud=max(6, int(12 * restante)),
+                segmentos=segmentos,
+                color=(*color_med, int(230 * restante)),
+                grosor=2,
+            )
+
+        pantalla.blit(superficie_haz, (self.x - cx, 0))
+
+
+class MisilSeguidor(pygame.sprite.Sprite):
+    def __init__(self, x, y, x_min=0, x_max=ANCHO):
+        super().__init__()
+        self.x_min = x_min
+        self.x_max = x_max
+        self.imagen_base = pygame.Surface((28, 44), pygame.SRCALPHA)
+        pygame.draw.polygon(self.imagen_base, (220, 60, 60), [(14, 2), (21, 13), (21, 32), (7, 32), (7, 13)])
+        pygame.draw.polygon(self.imagen_base, (255, 190, 120), [(14, 2), (19, 12), (9, 12)])
+        pygame.draw.polygon(self.imagen_base, (150, 35, 45), [(7, 22), (1, 34), (7, 32)])
+        pygame.draw.polygon(self.imagen_base, (150, 35, 45), [(21, 22), (27, 34), (21, 32)])
+        pygame.draw.polygon(self.imagen_base, NARANJA, [(9, 32), (14, 43), (19, 32)])
+        pygame.draw.polygon(self.imagen_base, AMARILLO, [(11, 32), (14, 39), (17, 32)])
+
+        self.image = self.imagen_base.copy()
+        self.pos_x = float(x)
+        self.pos_y = float(y)
+        self.angulo = -math.pi / 2.0 + random.uniform(-0.25, 0.25)
+        self.rect = self.image.get_rect(center=(self.pos_x, self.pos_y))
+
+    def _buscar_objetivo(self, objetivos):
+        objetivo_cercano = None
+        menor_dist = float("inf")
+        for obj in objetivos:
+            if not obj.alive() or obj.rect.bottom < 0 or obj.rect.top > ALTO:
+                continue
+            dist = math.hypot(obj.rect.centerx - self.pos_x, obj.rect.centery - self.pos_y)
+            if dist < menor_dist:
+                menor_dist = dist
+                objetivo_cercano = obj
+        return objetivo_cercano
+
+    def update(self, dt, objetivos):
+        objetivo = self._buscar_objetivo(objetivos)
+        if objetivo is not None:
+            dx = objetivo.rect.centerx - self.pos_x
+            dy = objetivo.rect.centery - self.pos_y
+            angulo_deseado = math.atan2(dy, dx)
+            diff = (angulo_deseado - self.angulo + math.pi) % (2 * math.pi) - math.pi
+            max_giro = VELOCIDAD_GIRO_MISIL * dt
+            self.angulo = angulo_deseado if abs(diff) <= max_giro else self.angulo + math.copysign(max_giro, diff)
+
+        self.pos_x += math.cos(self.angulo) * VELOCIDAD_MISIL * dt
+        self.pos_y += math.sin(self.angulo) * VELOCIDAD_MISIL * dt
+
+        grados = -math.degrees(self.angulo) - 90
+        self.image = pygame.transform.rotate(self.imagen_base, grados)
+        self.rect = self.image.get_rect(center=(round(self.pos_x), round(self.pos_y)))
+
+        if (
+            self.rect.right < self.x_min - 20
+            or self.rect.left > self.x_max + 20
+            or self.rect.bottom < -30
+            or self.rect.top > ALTO + 30
+        ):
             self.kill()
 
 
 class Meteorito(pygame.sprite.Sprite):
-    """Meteorito que aparece en una posición aleatoria."""
-
-    def __init__(self, multiplicador=1.0):
+    def __init__(self, multiplicador=1.0, x_min=0, x_max=ANCHO):
         super().__init__()
-
-        # Los meteoritos tendrán distintos tamaños.
-        tamano = random.randint(32, 62)
-
-        self.image = cargar_imagen(
-            "meteorito.png",
-            (tamano, tamano)
-        )
-
+        tamano = random.randint(36, 62)
+        self.image = cargar_imagen("meteorito.png", (tamano, tamano))
         self.rect = self.image.get_rect()
-
-        self.rect.x = random.randint(
-            0,
-            ANCHO - self.rect.width
-        )
-
-        # Aparece por encima de la ventana.
+        limite_izq = int(x_min + 6)
+        limite_der = max(limite_izq + 1, int(x_max - self.rect.width - 6))
+        self.rect.x = random.randint(limite_izq, limite_der)
         self.rect.y = -self.rect.height
-
         self.pos_y = float(self.rect.y)
+        self.velocidad = random.randint(135, 225) * multiplicador
 
-        # La velocidad aumenta según el nivel.
-        self.velocidad = (
-            random.randint(130, 220) * multiplicador
-        )
-
-        # Velocidad de rotación.
         self.angulo = 0
-        self.velocidad_rotacion = random.choice(
-            [-90, -60, 60, 90]
-        )
-
-        # Conservar imagen original para rotarla.
+        self.velocidad_rotacion = random.choice([-80, -55, 55, 80])
         self.imagen_original = self.image
-
-        # Posición horizontal del centro.
         self.centro_x = self.rect.centerx
 
     def update(self, dt):
-        """Desciende y rota el meteorito."""
-
         self.pos_y += self.velocidad * dt
-
-        # Actualizar ángulo.
         self.angulo += self.velocidad_rotacion * dt
-
-        # Rotar sin acumular deformación.
-        self.image = pygame.transform.rotate(
-            self.imagen_original,
-            self.angulo
-        )
-
-        # Mantener el centro al cambiar el rectángulo.
-        centro_y = round(
-            self.pos_y + self.imagen_original.get_height() / 2
-        )
-
-        self.rect = self.image.get_rect(
-            center=(self.centro_x, centro_y)
-        )
-
+        self.image = pygame.transform.rotate(self.imagen_original, self.angulo)
+        centro_y = round(self.pos_y + self.imagen_original.get_height() / 2)
+        self.rect = self.image.get_rect(center=(self.centro_x, centro_y))
         if self.rect.top > ALTO:
             self.kill()
 
 
 class Enemigo(pygame.sprite.Sprite):
-    """Nave enemiga con velocidad y resistencia."""
-
-    def __init__(
-        self,
-        velocidad,
-        resistencia,
-        puede_disparar
-    ):
+    def __init__(self, velocidad, resistencia, puede_disparar, x_min=0, x_max=ANCHO):
         super().__init__()
-
-        # Seleccionar sprite según la resistencia.
-        if resistencia > 1:
-            nombre_imagen = "enemigo_resistente.png"
-        else:
-            nombre_imagen = "enemigo.png"
-
-        self.image = cargar_imagen(
-            nombre_imagen,
-            (64, 56)
-        )
-
+        self.x_min = float(x_min)
+        self.x_max = float(x_max)
+        nombre_imagen = "enemigo_resistente.png" if resistencia > 1 else "enemigo.png"
+        tamano = (88, 76) if resistencia > 1 else (74, 64)
+        self.image = cargar_imagen(nombre_imagen, tamano)
         self.rect = self.image.get_rect()
 
-        self.rect.x = random.randint(
-            0,
-            ANCHO - self.rect.width
-        )
-
+        limite_izq = int(self.x_min + 10)
+        limite_der = max(limite_izq + 1, int(self.x_max - self.rect.width - 10))
+        self.rect.x = random.randint(limite_izq, limite_der)
         self.rect.bottom = 0
 
-        # Posición decimal.
+        self.pos_x = float(self.rect.x)
         self.pos_y = float(self.rect.y)
 
-        # Características del enemigo.
         self.velocidad = velocidad
+        self.velocidad_lateral = random.choice([-1, 1]) * random.uniform(75.0, 145.0)
+        self.frecuencia_onda = random.uniform(2.0, 3.6)
+        self.amplitud_onda = random.uniform(25.0, 60.0)
+        self.tiempo_vida = random.uniform(0.0, math.pi * 2)
+        self.centro_base_x = self.pos_x + self.rect.width / 2.0
+
         self.resistencia = resistencia
         self.resistencia_inicial = resistencia
-
-        # Si dispara será True.
         self.dispara = puede_disparar
 
-        # Intervalo de disparo aleatorio.
-        self.intervalo_disparo = random.randint(
-            1700,
-            2600
-        )
-
+        self.intervalo_disparo = random.randint(1300, 2100)
         self.ultimo_disparo = pygame.time.get_ticks()
 
     def update(self, dt):
-        """Desplaza al enemigo hacia abajo."""
-
+        self.tiempo_vida += dt
         self.pos_y += self.velocidad * dt
+        self.centro_base_x += self.velocidad_lateral * dt
 
+        mitad_ancho = self.rect.width / 2.0
+        if self.centro_base_x - mitad_ancho < self.x_min:
+            self.centro_base_x = self.x_min + mitad_ancho
+            self.velocidad_lateral = abs(self.velocidad_lateral)
+        elif self.centro_base_x + mitad_ancho > self.x_max:
+            self.centro_base_x = self.x_max - mitad_ancho
+            self.velocidad_lateral = -abs(self.velocidad_lateral)
+
+        desplazamiento_onda = math.sin(self.tiempo_vida * self.frecuencia_onda) * self.amplitud_onda
+        nueva_x = self.centro_base_x + desplazamiento_onda - mitad_ancho
+        self.pos_x = max(self.x_min, min(nueva_x, self.x_max - self.rect.width))
+
+        self.rect.x = round(self.pos_x)
         self.rect.y = round(self.pos_y)
 
-        # Eliminar cuando abandona el escenario.
         if self.rect.top > ALTO:
             self.kill()
 
     def listo_para_disparar(self, tiempo_actual):
-        """Comprueba si el enemigo puede disparar."""
-
-        if not self.dispara:
+        if not self.dispara or not (0 < self.rect.bottom < ALTO - 100):
             return False
-
-        # Dispara cuando ya aparece en pantalla
-        # y todavía está por encima del jugador.
-        if not (0 < self.rect.bottom < ALTO - 100):
-            return False
-
-        if (
-            tiempo_actual - self.ultimo_disparo
-            >= self.intervalo_disparo
-        ):
+        if tiempo_actual - self.ultimo_disparo >= self.intervalo_disparo:
             self.ultimo_disparo = tiempo_actual
-
             return True
-
         return False
 
-    def recibir_impacto(self):
-        """
-        Reduce la resistencia del enemigo.
-
-        Devuelve True si el enemigo fue destruido.
-        """
-
-        self.resistencia -= 1
-
+    def recibir_impacto(self, cantidad=1):
+        self.resistencia -= cantidad
         if self.resistencia <= 0:
             self.kill()
             return True
+        return False
 
+
+class JefeFinal(pygame.sprite.Sprite):
+    def __init__(self, tipo_idx=0, escala_ronda=1.0, x_min=0, x_max=ANCHO):
+        super().__init__()
+        self.x_min = float(x_min)
+        self.x_max = float(x_max)
+        ancho_arena = self.x_max - self.x_min
+
+        datos = JEFES_TIPOS[tipo_idx % len(JEFES_TIPOS)]
+        self.tipo = datos["tipo"]
+        self.nombre = datos["nombre"]
+        self.color_barra = datos["color_barra"]
+
+        escala_sprite = 0.78 if ancho_arena < ANCHO else 1.0
+        tam = (int(280 * escala_sprite), int(170 * escala_sprite))
+        self.image = cargar_imagen(datos["imagen"], tam)
+        self.rect = self.image.get_rect(midbottom=(int((self.x_min + self.x_max) // 2), -10))
+        self.pos_x = float(self.rect.x)
+        self.pos_y = float(self.rect.y)
+
+        self.vida_maxima = int(VIDA_JEFE_BASE * datos["vida_mult"] * escala_ronda)
+        self.vida = self.vida_maxima
+        self.velocidad_x = VELOCIDAD_JEFE_BASE * datos["vel_mult"] * escala_sprite
+        self.y_objetivo = 115.0
+        self.en_posicion = False
+        self.tiempo = 0.0
+
+        ahora = pygame.time.get_ticks()
+        self.ultimo_ataque_principal = ahora
+        self.ultimo_ataque_secundario = ahora
+
+    def update(self, dt):
+        self.tiempo += dt
+        margen = 16.0 if (self.x_max - self.x_min) < ANCHO else 35.0
+        if not self.en_posicion:
+            self.pos_y += 95.0 * dt
+            if self.pos_y >= self.y_objetivo:
+                self.pos_y = self.y_objetivo
+                self.en_posicion = True
+        else:
+            self.pos_x += self.velocidad_x * dt
+            if self.pos_x <= self.x_min + margen:
+                self.pos_x = self.x_min + margen
+                self.velocidad_x = abs(self.velocidad_x)
+            elif self.pos_x + self.rect.width >= self.x_max - margen:
+                self.pos_x = self.x_max - margen - self.rect.width
+                self.velocidad_x = -abs(self.velocidad_x)
+
+            amplitud_y = 14 if self.tipo == 2 else 8
+            frecuencia_y = 3.6 if self.tipo == 2 else 2.2
+            self.rect.y = round(self.pos_y + math.sin(self.tiempo * frecuencia_y) * amplitud_y)
+            self.rect.x = round(self.pos_x)
+            return
+
+        self.rect.x = round(self.pos_x)
+        self.rect.y = round(self.pos_y)
+
+    def generar_disparos(self, tiempo_actual, objetivo_x, objetivo_y):
+        nuevos_disparos = []
+        if not self.en_posicion:
+            return nuevos_disparos
+
+        factor_ancho = (self.x_max - self.x_min) / float(ANCHO)
+
+        if self.tipo == 1:
+            if tiempo_actual - self.ultimo_ataque_principal >= 1150:
+                self.ultimo_ataque_principal = tiempo_actual
+                for offset_x in (-88 * factor_ancho, 88 * factor_ancho):
+                    nuevos_disparos.append(
+                        DisparoEnemigo(self.rect.centerx + offset_x, self.rect.bottom - 30, objetivo_x, objetivo_y)
+                    )
+            if tiempo_actual - self.ultimo_ataque_secundario >= 2300:
+                self.ultimo_ataque_secundario = tiempo_actual
+                for dx in (-260, -130, 0, 130, 260):
+                    nuevos_disparos.append(
+                        DisparoEnemigo(self.rect.centerx, self.rect.bottom - 10, self.rect.centerx + dx * factor_ancho, ALTO)
+                    )
+        elif self.tipo == 2:
+            if tiempo_actual - self.ultimo_ataque_principal >= 850:
+                self.ultimo_ataque_principal = tiempo_actual
+                for offset_x in (-55 * factor_ancho, 0, 55 * factor_ancho):
+                    nuevos_disparos.append(
+                        DisparoEnemigo(self.rect.centerx + offset_x, self.rect.bottom - 20, objetivo_x, objetivo_y)
+                    )
+            if tiempo_actual - self.ultimo_ataque_secundario >= 1950:
+                self.ultimo_ataque_secundario = tiempo_actual
+                for dx in (-360, -240, -120, 120, 240, 360):
+                    nuevos_disparos.append(
+                        DisparoEnemigo(self.rect.centerx, self.rect.bottom - 15, self.rect.centerx + dx * factor_ancho, ALTO)
+                    )
+        else:
+            if tiempo_actual - self.ultimo_ataque_principal >= 1300:
+                self.ultimo_ataque_principal = tiempo_actual
+                for offset_x in (-95 * factor_ancho, -52 * factor_ancho, 52 * factor_ancho, 95 * factor_ancho):
+                    nuevos_disparos.append(
+                        DisparoEnemigo(self.rect.centerx + offset_x, self.rect.bottom - 28, objetivo_x, objetivo_y)
+                    )
+            if tiempo_actual - self.ultimo_ataque_secundario >= 2100:
+                self.ultimo_ataque_secundario = tiempo_actual
+                for dx in (-330, -220, -110, 0, 110, 220, 330):
+                    nuevos_disparos.append(
+                        DisparoEnemigo(self.rect.centerx, self.rect.bottom - 8, self.rect.centerx + dx * factor_ancho, ALTO)
+                    )
+
+        return nuevos_disparos
+
+    def recibir_impacto(self, cantidad=1):
+        self.vida -= cantidad
+        if self.vida <= 0:
+            self.vida = 0
+            self.kill()
+            return True
         return False
 
 
 class DisparoEnemigo(pygame.sprite.Sprite):
-    """Proyectil rojo lanzado por los enemigos."""
-
-    def __init__(self, x, y):
+    def __init__(self, x, y, objetivo_x=None, objetivo_y=None):
         super().__init__()
+        self.imagen_base = pygame.Surface((12, 26), pygame.SRCALPHA)
+        pygame.draw.ellipse(self.imagen_base, (*ROJO, 130), (0, 0, 12, 26))
+        pygame.draw.ellipse(self.imagen_base, ROJO, (2, 2, 8, 22))
+        pygame.draw.ellipse(self.imagen_base, (255, 210, 190), (4, 5, 4, 16))
 
-        self.image = pygame.Surface(
-            (8, 20),
-            pygame.SRCALPHA
-        )
+        self.pos_x = float(x)
+        self.pos_y = float(y)
 
-        pygame.draw.rect(
-            self.image,
-            ROJO,
-            (0, 0, 8, 20),
-            border_radius=4
-        )
+        if objetivo_x is not None and objetivo_y is not None:
+            tx = objetivo_x + random.uniform(-28.0, 28.0)
+            ty = objetivo_y
+            dx = tx - self.pos_x
+            dy = max(10.0, ty - self.pos_y)
+            angulo = math.atan2(dy, dx)
+        else:
+            angulo = math.pi / 2.0
 
-        pygame.draw.rect(
-            self.image,
-            AMARILLO,
-            (2, 2, 4, 16),
-            border_radius=2
-        )
+        self.vx = math.cos(angulo) * VELOCIDAD_DISPARO_ENEMIGO
+        self.vy = math.sin(angulo) * VELOCIDAD_DISPARO_ENEMIGO
 
-        self.rect = self.image.get_rect(
-            midtop=(x, y)
-        )
-
-        self.pos_y = float(self.rect.y)
+        grados = -math.degrees(angulo) - 90
+        self.image = pygame.transform.rotate(self.imagen_base, grados)
+        self.rect = self.image.get_rect(center=(round(self.pos_x), round(self.pos_y)))
 
     def update(self, dt):
-        """Desplaza el proyectil enemigo hacia abajo."""
+        self.pos_x += self.vx * dt
+        self.pos_y += self.vy * dt
+        self.rect.center = (round(self.pos_x), round(self.pos_y))
+        if self.rect.right < -20 or self.rect.left > ANCHO + 20 or self.rect.top > ALTO + 20 or self.rect.bottom < -20:
+            self.kill()
 
-        self.pos_y += VELOCIDAD_DISPARO_ENEMIGO * dt
 
+class Recompensa(pygame.sprite.Sprite):
+    def __init__(self, posicion, tipo):
+        super().__init__()
+        self.tipo = tipo
+        self.image = pygame.Surface((32, 32), pygame.SRCALPHA)
+
+        if tipo == "vida":
+            color_borde = VERDE
+            letra = "+"
+        elif tipo == "escudo":
+            color_borde = CELESTE
+            letra = "S"
+        else:
+            color_borde = MORADO
+            letra = "M"
+
+        pygame.draw.circle(self.image, (15, 28, 60, 235), (16, 16), 15)
+        pygame.draw.circle(self.image, color_borde, (16, 16), 15, width=3)
+
+        fuente_icono = pygame.font.Font(None, 24)
+        txt = fuente_icono.render(letra, True, BLANCO if tipo != "vida" else VERDE)
+        self.image.blit(txt, txt.get_rect(center=(16, 16)))
+
+        self.rect = self.image.get_rect(center=posicion)
+        self.pos_y = float(self.rect.y)
+        self.velocidad = VELOCIDAD_RECOMPENSA
+
+    def update(self, dt):
+        self.pos_y += self.velocidad * dt
         self.rect.y = round(self.pos_y)
-
         if self.rect.top > ALTO:
             self.kill()
 
 
 class Explosion(pygame.sprite.Sprite):
-    """Animación de explosión sin archivos externos."""
-
-    def __init__(self, posicion):
+    def __init__(self, posicion, es_misil=False, escala=1.0):
         super().__init__()
+        self.es_misil = es_misil
+        self.escala = escala
+        tamano = int((148 if es_misil else 102) * escala)
+        self.centro = tamano // 2
+        self.image = pygame.Surface((tamano, tamano), pygame.SRCALPHA)
+        self.rect = self.image.get_rect(center=posicion)
 
-        self.image = pygame.Surface(
-            (90, 90),
-            pygame.SRCALPHA
-        )
-
-        self.rect = self.image.get_rect(
-            center=posicion
-        )
-
-        # Duración expresada en segundos.
-        self.duracion = 0.35
-
-        # Tiempo transcurrido desde la creación.
+        self.duracion = (0.55 if es_misil else 0.35) * max(1.0, escala * 0.7)
         self.tiempo = 0.0
 
     def update(self, dt):
-        """Dibuja una explosión que crece y desaparece."""
-
         self.tiempo += dt
-
         if self.tiempo >= self.duracion:
             self.kill()
             return
 
-        # Progreso desde 0.0 hasta 1.0.
         progreso = self.tiempo / self.duracion
-
-        radio = int(6 + progreso * 35)
-
-        opacidad = int(
-            255 * (1.0 - progreso)
-        )
-
-        # Limpiar el fotograma anterior.
+        opacidad = int(255 * (1.0 - progreso))
         self.image.fill((0, 0, 0, 0))
 
-        # Círculo exterior.
+        radio_onda = int((10 + progreso * (56 if self.es_misil else 38)) * self.escala)
         pygame.draw.circle(
             self.image,
-            (255, 100, 20, opacidad),
-            (45, 45),
-            radio
+            (*NARANJA, opacidad),
+            (self.centro, self.centro),
+            radio_onda,
+            width=max(2, int(5 * (1.0 - progreso))),
         )
-
-        # Núcleo de la explosión.
-        pygame.draw.circle(
-            self.image,
-            (255, 225, 90, opacidad),
-            (45, 45),
-            max(3, radio // 2)
-        )
+        radio_fuego = int((8 + progreso * (40 if self.es_misil else 28)) * self.escala)
+        pygame.draw.circle(self.image, (255, 110, 25, opacidad), (self.centro, self.centro), radio_fuego)
+        pygame.draw.circle(self.image, (*AMARILLO, opacidad), (self.centro, self.centro), max(4, radio_fuego // 2))
+        if progreso < 0.45:
+            radio_destello = int((20 * (1.0 - progreso / 0.45)) * self.escala)
+            pygame.draw.circle(self.image, (*BLANCO, opacidad), (self.centro, self.centro), max(3, radio_destello))
