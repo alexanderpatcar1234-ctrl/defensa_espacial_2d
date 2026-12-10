@@ -1,6 +1,37 @@
 {
-  "CAMPAÑA": [],
+  "CAMPAÑA": [
+    {
+      "usuario": "ALEX",
+      "puntos": 6365,
+      "ronda": 10
+    },
+    {
+      "usuario": "PILOTO 1",
+      "puntos": 3905,
+      "ronda": 8
+    },
+    {
+      "usuario": "PILOTO 1",
+      "puntos": 270,
+      "ronda": 2
+    }
+  ],
   "INFINITO": [
+    {
+      "usuario": "ALEXANDER",
+      "puntos": 3415,
+      "ronda": 5
+    },
+    {
+      "usuario": "ALEXANDER (VS)",
+      "puntos": 2500,
+      "ronda": 5
+    },
+    {
+      "usuario": "JUGADOR 2 (VS)",
+      "puntos": 2175,
+      "ronda": 5
+    },
     {
       "usuario": "RODRIGO (J1)",
       "puntos": 75,
